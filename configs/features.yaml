@@ -1,0 +1,6 @@
+signal_quality: [missing_ratio, flatline_ratio, amplitude_range, amplitude_std, baseline_drift, spectral_entropy, high_frequency_noise_ratio, peak_detection_success_rate, peak_interval_variance]
+time_domain: [mean, std, min, max, median, iqr, skewness, kurtosis, slope, rolling_trend_statistics]
+frequency_domain: [dominant_frequency, dominant_power, respiratory_band_power, cardiac_band_power, low_high_frequency_ratio, spectral_entropy]
+morphology: [detected_peak_count, mean_peak_interval, peak_interval_std, mean_pulse_amplitude, pulse_amplitude_std, heart_rate_proxy]
+trend: [rr_current, spo2_current, rr_current_trend, spo2_current_trend, signal_quality_score_trend]
+

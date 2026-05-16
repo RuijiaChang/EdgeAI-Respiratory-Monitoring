@@ -1,0 +1,43 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../data:/data
+      - ./backend:/app/backend
+      - ./results:/app/results
+      - ./backend/app/models/artifacts:/app/backend/app/models/artifacts
+    environment:
+      - PYTHONPATH=/app/backend
+      - MPLCONFIGDIR=/tmp/matplotlib
+    command: python backend/scripts/run_backend.py
+  evaluator:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    volumes:
+      - ../data:/data
+      - ./backend:/app/backend
+      - ./results:/app/results
+      - ./backend/app/models/artifacts:/app/backend/app/models/artifacts
+    environment:
+      - PYTHONPATH=/app/backend
+      - MPLCONFIGDIR=/tmp/matplotlib
+    profiles: ["tools"]
+    command: python backend/scripts/smoke_test.py
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      - backend

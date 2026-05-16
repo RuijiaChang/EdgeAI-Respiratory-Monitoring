@@ -1,0 +1,4 @@
+operating_point,threshold,consecutive_windows,quality_gate,quality_threshold,precision,recall,f1,false_alarm_rate,number_of_alerts,suppressed_alerts,average_lead_time_sec,policy_status,status_reason
+conservative,0.9199999999999999,1,False,0.0,0.0,0.0,0.0,0.0,0,0,0.0,valid,
+balanced,0.3499999999999999,1,False,0.0,0.07462686567164178,0.7142857142857143,0.13513513513513511,0.11900191938579655,67,0,120.0,valid,
+recall_oriented,0.18,1,False,0.0,0.038461538461538464,1.0,0.07407407407407407,0.33589251439539347,182,0,120.0,valid,

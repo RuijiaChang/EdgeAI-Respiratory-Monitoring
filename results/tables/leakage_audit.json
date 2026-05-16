@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "checks": {
+    "record_level_split": true,
+    "no_record_overlap_between_splits": true,
+    "future_labels_not_used_as_features": true,
+    "features_from_current_or_past_window_only": true,
+    "trend_features_use_grouped_rolling_past_values": true,
+    "train_only_scaling_required_by_pipeline": true,
+    "transformer_train_dev_test_protocol_documented": true
+  },
+  "record_counts_by_split": {
+    "dev": 8,
+    "test": 8,
+    "train": 37
+  },
+  "window_counts_by_split": {
+    "dev": 528,
+    "test": 528,
+    "train": 2442
+  },
+  "record_overlap": {
+    "dev_vs_test": [],
+    "dev_vs_train": [],
+    "test_vs_train": []
+  },
+  "future_feature_overlap": [],
+  "suspicious_future_features": [],
+  "trend_features": [
+    "rr_current_trend",
+    "signal_quality_score_trend",
+    "spo2_current_trend"
+  ],
+  "notes": [
+    "Splits are assigned by record_id in window_builder.py.",
+    "Feature columns exclude future RR/SpO2 targets and risk labels.",
+    "Trend features are groupby(record_id) rolling slopes over current/past windows after chronological sorting.",
+    "Sklearn scalers live inside Pipelines and are fit on train rows only.",
+    "Optional Transformer models must train on train, select by dev, and evaluate once on test; skipped if PyTorch is unavailable."
+  ]
+}

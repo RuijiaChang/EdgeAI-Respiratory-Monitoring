@@ -1,0 +1,10 @@
+split,label,n,positives,positive_rate
+dev,respiratory_risk_120s,528,75,0.14204545454545456
+dev,spo2_drop_risk_120s,528,16,0.030303030303030304
+dev,rr_abnormal_risk_120s,528,59,0.11174242424242424
+test,respiratory_risk_120s,528,7,0.013257575757575758
+test,spo2_drop_risk_120s,528,3,0.005681818181818182
+test,rr_abnormal_risk_120s,528,4,0.007575757575757576
+train,respiratory_risk_120s,2442,120,0.04914004914004914
+train,spo2_drop_risk_120s,2442,89,0.03644553644553645
+train,rr_abnormal_risk_120s,2442,34,0.013923013923013924

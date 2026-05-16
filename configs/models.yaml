@@ -1,0 +1,13 @@
+random_seed: 42
+models:
+  - persistence
+  - ridge_logistic
+  - gpr
+  - xgboost
+  - lightgbm
+  - transformer_encoder
+  - transformer_encoder_xgboost_hybrid
+targets:
+  rr_forecast: [rr_30s_future, rr_60s_future, rr_120s_future]
+  risk: respiratory_risk_120s
+

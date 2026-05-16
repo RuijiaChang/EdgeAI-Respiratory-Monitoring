@@ -1,0 +1,7 @@
+data_dir: ../data
+processed_dir: ../data/processed
+window_sec: 30
+step_sec: 5
+forecast_horizons_sec: [30, 60, 120]
+split: {train: 0.70, dev: 0.15, test: 0.15}
+

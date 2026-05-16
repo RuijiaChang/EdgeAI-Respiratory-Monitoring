@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+backend/monitoring.sqlite
+backend/app/models/artifacts/*.joblib
+backend/app/models/artifacts/registry.json
+frontend/node_modules/
+frontend/dist/
+data/processed/
+data/
+results/**/*.png
+
+*.zip

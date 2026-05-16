@@ -1,0 +1,6 @@
+risk_threshold: 0.70
+consecutive_windows: 2
+quality_gate: true
+quality_threshold: 0.50
+optimization_objective: maximize_recall_with_false_alarm_rate_at_or_below_0.20
+
