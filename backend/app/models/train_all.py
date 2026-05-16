@@ -7,6 +7,10 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 from sklearn.decomposition import PCA
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor, RandomForestClassifier
 from sklearn.gaussian_process import GaussianProcessRegressor
@@ -44,6 +48,17 @@ def feature_columns(df: pd.DataFrame) -> list[str]:
 def clean_features(df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
     clean = df[cols].replace([np.inf, -np.inf], np.nan)
     return clean.fillna(clean.median(numeric_only=True)).fillna(0).clip(-1e4, 1e4)
+
+
+def ppg_only_columns(cols: list[str]) -> list[str]:
+    blocked = ("rr_", "spo2_")
+    trend_blocked = {"signal_quality_score_trend"}
+    return [c for c in cols if not c.startswith(blocked) and c not in trend_blocked]
+
+
+def no_current_vital_columns(cols: list[str]) -> list[str]:
+    blocked = {"rr_current", "spo2_current", "rr_current_trend", "spo2_current_trend"}
+    return [c for c in cols if c not in blocked]
 
 
 def _pos_weight(y: np.ndarray) -> float:
@@ -234,26 +249,79 @@ def _optional_transformer_rows(train: pd.DataFrame, dev: pd.DataFrame, test: pd.
             {"model_name": "transformer_encoder_xgboost_hybrid", "model_role": "hybrid_accuracy_model", "input_type": "raw_ppg_embeddings_plus_engineered_features", **base},
         ]
 
-    class PPGTransformer(nn.Module):
-        def __init__(self, patch_len: int = 125, d_model: int = 32):
+    class ConvTransformerRegressor(nn.Module):
+        def __init__(self, fs: int = 125, d_model: int = 64):
             super().__init__()
-            self.proj = nn.Linear(patch_len, d_model)
+            self.stem = nn.Sequential(
+                nn.Conv1d(1, 16, kernel_size=9, padding=4),
+                nn.BatchNorm1d(16),
+                nn.GELU(),
+                nn.Conv1d(16, 32, kernel_size=7, padding=3),
+                nn.BatchNorm1d(32),
+                nn.GELU(),
+            )
+            self.pool = nn.AvgPool1d(kernel_size=fs, stride=fs)
+            self.proj = nn.Linear(32, d_model)
             self.pos = nn.Parameter(torch.zeros(1, 30, d_model))
-            layer = nn.TransformerEncoderLayer(d_model=d_model, nhead=2, dim_feedforward=96, dropout=0.10, batch_first=True, activation="gelu")
-            self.encoder = nn.TransformerEncoder(layer, num_layers=1)
+            layer = nn.TransformerEncoderLayer(d_model=d_model, nhead=2, dim_feedforward=128, dropout=0.15, batch_first=True, activation="gelu")
+            self.encoder = nn.TransformerEncoder(layer, num_layers=2)
             self.norm = nn.LayerNorm(d_model)
-            self.head = nn.Sequential(nn.Linear(d_model, 32), nn.GELU(), nn.Dropout(0.10), nn.Linear(32, 3))
+            self.head = nn.Sequential(nn.Linear(d_model, 64), nn.GELU(), nn.Dropout(0.15), nn.Linear(64, 3))
 
         def embed(self, x):
-            h = self.proj(x) + self.pos[:, : x.shape[1], :]
+            raw = x.reshape(x.shape[0], 1, -1)
+            h = self.stem(raw)
+            h = self.pool(h).transpose(1, 2)
+            h = self.proj(h) + self.pos[:, : h.shape[1], :]
             h = self.encoder(h)
             return self.norm(h.mean(dim=1))
 
         def forward(self, x):
             return self.head(self.embed(x))
 
+    class CNNRegressor(nn.Module):
+        def __init__(self, d_model: int = 64):
+            super().__init__()
+            self.encoder = nn.Sequential(
+                nn.Conv1d(1, 16, 11, stride=2, padding=5),
+                nn.BatchNorm1d(16),
+                nn.GELU(),
+                nn.Conv1d(16, 32, 9, stride=2, padding=4),
+                nn.BatchNorm1d(32),
+                nn.GELU(),
+                nn.Conv1d(32, d_model, 7, stride=2, padding=3),
+                nn.BatchNorm1d(d_model),
+                nn.GELU(),
+                nn.AdaptiveAvgPool1d(1),
+            )
+            self.head = nn.Sequential(nn.Flatten(), nn.Dropout(0.15), nn.Linear(d_model, 3))
+
+        def embed(self, x):
+            return self.encoder(x.reshape(x.shape[0], 1, -1)).squeeze(-1)
+
+        def forward(self, x):
+            return self.head(self.embed(x))
+
+    class TCNRegressor(nn.Module):
+        def __init__(self, channels: int = 48):
+            super().__init__()
+            self.net = nn.Sequential(
+                nn.Conv1d(1, channels, 5, padding=2, dilation=1),
+                nn.GELU(),
+                nn.Conv1d(channels, channels, 5, padding=4, dilation=2),
+                nn.GELU(),
+                nn.Conv1d(channels, channels, 5, padding=8, dilation=4),
+                nn.GELU(),
+                nn.AdaptiveAvgPool1d(1),
+            )
+            self.head = nn.Sequential(nn.Flatten(), nn.Dropout(0.15), nn.Linear(channels, 3))
+
+        def forward(self, x):
+            return self.head(self.net(x.reshape(x.shape[0], 1, -1)))
+
     t0 = time.perf_counter()
     torch.manual_seed(42)
+    np.random.seed(42)
     device = torch.device("cpu")
     try:
         X_train = _raw_ppg_tokens(train)
@@ -271,47 +339,26 @@ def _optional_transformer_rows(train: pd.DataFrame, dev: pd.DataFrame, test: pd.
     y_test = test[TARGETS].to_numpy(dtype=np.float32)
     y_mean = y_train.mean(axis=0, keepdims=True)
     y_std = y_train.std(axis=0, keepdims=True) + 1e-6
-    y_train_z = (y_train - y_mean) / y_std
+    y_train_z = ((y_train - y_mean) / y_std).astype(np.float32)
 
-    model = PPGTransformer().to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-3)
-    loss_fn = nn.SmoothL1Loss()
-    train_loader = DataLoader(TensorDataset(torch.tensor(X_train), torch.tensor(y_train_z)), batch_size=64, shuffle=True)
-    best_state = None
-    best_dev = float("inf")
-    patience = 4
-    bad = 0
-    for _epoch in range(24):
-        model.train()
-        for xb, yb in train_loader:
-            opt.zero_grad()
-            loss = loss_fn(model(xb.to(device)), yb.to(device))
-            loss.backward()
-            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
-        pred_dev = _transformer_predict(model, X_dev, y_mean, y_std)
-        dev_mae = _regression_metrics(y_dev, pred_dev)["avg_multi_horizon_mae"]
-        if dev_mae + 1e-4 < best_dev:
-            best_dev = dev_mae
-            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            bad = 0
-        else:
-            bad += 1
-        if bad >= patience:
-            break
-    if best_state is not None:
-        model.load_state_dict(best_state)
-
+    model = ConvTransformerRegressor().to(device)
+    fit = _fit_torch_regressor(model, X_train, y_train_z, X_dev, y_dev, y_mean, y_std, max_epochs=60, patience=9, batch_size=64)
+    pred_train = _transformer_predict(model, X_train, y_mean, y_std)
+    pred_dev = _transformer_predict(model, X_dev, y_mean, y_std)
     pred_test = _transformer_predict(model, X_test, y_mean, y_std)
     transformer_metrics = _regression_metrics(y_test, pred_test)
+    train_metrics = _regression_metrics(y_train, pred_train)
+    dev_metrics = _regression_metrics(y_dev, pred_dev)
     transformer_path = settings.artifacts_dir / "rr_transformer_encoder.pt"
-    torch.save({"state_dict": model.state_dict(), "y_mean": y_mean, "y_std": y_std, "d_model": 32}, transformer_path)
+    torch.save({"state_dict": model.state_dict(), "y_mean": y_mean, "y_std": y_std, "d_model": 64, "architecture": "conv1d_transformer"}, transformer_path)
+    diagnosis = _fit_diagnosis(train_metrics["avg_multi_horizon_mae"], dev_metrics["avg_multi_horizon_mae"], transformer_metrics["avg_multi_horizon_mae"])
+    _save_transformer_diagnostics("transformer_encoder", fit, train_metrics, dev_metrics, transformer_metrics, diagnosis)
     transformer_row = {
         "model_name": "transformer_encoder",
         "model_role": "deep_sequence_model",
-        "input_type": "raw_ppg_1s_tokens",
+        "input_type": "raw_ppg_conv1d_transformer_tokens",
         **transformer_metrics,
-        "dev_avg_multi_horizon_mae": float(best_dev),
+        "dev_avg_multi_horizon_mae": dev_metrics["avg_multi_horizon_mae"],
         "fit_seconds": float(time.perf_counter() - t0),
         "p99_latency_ms": _transformer_latency(model, X_test, y_mean, y_std),
         "artifact_size_mb": _artifact_mb(transformer_path),
@@ -331,7 +378,8 @@ def _optional_transformer_rows(train: pd.DataFrame, dev: pd.DataFrame, test: pd.
     H_train = np.hstack([feat_train, emb_train])
     H_dev = np.hstack([feat_dev, emb_dev])
     H_test = np.hstack([feat_test, emb_test])
-    hybrid = _xgb_regressor({"n_estimators": 180, "max_depth": 2, "learning_rate": 0.035, "subsample": 0.9, "colsample_bytree": 0.85, "reg_lambda": 3.0, "reg_alpha": 0.1})
+    xgb_params = {"n_estimators": 240, "max_depth": 2, "learning_rate": 0.03, "subsample": 0.9, "colsample_bytree": 0.85, "reg_lambda": 3.0, "reg_alpha": 0.1}
+    hybrid = _xgb_regressor(xgb_params)
     h0 = time.perf_counter()
     hybrid.fit(H_train, y_train)
     hybrid_dev = _regression_metrics(y_dev, hybrid.predict(H_dev))
@@ -353,7 +401,165 @@ def _optional_transformer_rows(train: pd.DataFrame, dev: pd.DataFrame, test: pd.
         "skipped": False,
         "skip_reason": "",
     }
-    return [transformer_row, hybrid_row]
+
+    cnn = CNNRegressor().to(device)
+    c0 = time.perf_counter()
+    cnn_fit = _fit_torch_regressor(cnn, X_train, y_train_z, X_dev, y_dev, y_mean, y_std, max_epochs=45, patience=7, batch_size=64)
+    cnn_pred = _transformer_predict(cnn, X_test, y_mean, y_std)
+    cnn_metrics = _regression_metrics(y_test, cnn_pred)
+    cnn_path = settings.artifacts_dir / "rr_1d_cnn.pt"
+    torch.save({"state_dict": cnn.state_dict(), "y_mean": y_mean, "y_std": y_std, "architecture": "1d_cnn"}, cnn_path)
+    cnn_row = {"model_name": "cnn_1d_regressor", "model_role": "deep_sequence_model", "input_type": "raw_ppg_conv1d", **cnn_metrics, "dev_avg_multi_horizon_mae": cnn_fit["best_dev_mae"], "fit_seconds": float(time.perf_counter() - c0), "p99_latency_ms": _transformer_latency(cnn, X_test, y_mean, y_std), "artifact_size_mb": _artifact_mb(cnn_path), "selected_accuracy_mode": False, "selected_edge_mode": False, "skipped": False, "skip_reason": ""}
+
+    tcn = TCNRegressor().to(device)
+    tc0 = time.perf_counter()
+    tcn_fit = _fit_torch_regressor(tcn, X_train, y_train_z, X_dev, y_dev, y_mean, y_std, max_epochs=45, patience=7, batch_size=64)
+    tcn_pred = _transformer_predict(tcn, X_test, y_mean, y_std)
+    tcn_metrics = _regression_metrics(y_test, tcn_pred)
+    tcn_path = settings.artifacts_dir / "rr_tcn.pt"
+    torch.save({"state_dict": tcn.state_dict(), "y_mean": y_mean, "y_std": y_std, "architecture": "tcn"}, tcn_path)
+    tcn_row = {"model_name": "tcn_regressor", "model_role": "deep_sequence_model", "input_type": "raw_ppg_tcn", **tcn_metrics, "dev_avg_multi_horizon_mae": tcn_fit["best_dev_mae"], "fit_seconds": float(time.perf_counter() - tc0), "p99_latency_ms": _transformer_latency(tcn, X_test, y_mean, y_std), "artifact_size_mb": _artifact_mb(tcn_path), "selected_accuracy_mode": False, "selected_edge_mode": False, "skipped": False, "skip_reason": ""}
+
+    cnn_emb_train = _transformer_embeddings(cnn, X_train)
+    cnn_emb_dev = _transformer_embeddings(cnn, X_dev)
+    cnn_emb_test = _transformer_embeddings(cnn, X_test)
+    cnn_hybrid = _xgb_regressor(xgb_params)
+    ch0 = time.perf_counter()
+    cnn_H_train = np.hstack([feat_train, cnn_emb_train])
+    cnn_H_dev = np.hstack([feat_dev, cnn_emb_dev])
+    cnn_H_test = np.hstack([feat_test, cnn_emb_test])
+    cnn_hybrid.fit(cnn_H_train, y_train)
+    cnn_hybrid_dev = _regression_metrics(y_dev, cnn_hybrid.predict(cnn_H_dev))
+    cnn_hybrid_pred = cnn_hybrid.predict(cnn_H_test)
+    cnn_hybrid_metrics = _regression_metrics(y_test, cnn_hybrid_pred)
+    cnn_hybrid_path = settings.artifacts_dir / "rr_cnn_encoder_xgboost_hybrid.joblib"
+    joblib.dump({"regressor": cnn_hybrid, "feature_scaler": scaler, "cnn_checkpoint": str(cnn_path), "feature_columns": cols}, cnn_hybrid_path)
+    cnn_hybrid_row = {"model_name": "cnn_encoder_xgboost_hybrid", "model_role": "hybrid_accuracy_model", "input_type": "raw_ppg_cnn_embeddings_plus_engineered_features", **cnn_hybrid_metrics, "dev_avg_multi_horizon_mae": cnn_hybrid_dev["avg_multi_horizon_mae"], "fit_seconds": float(time.perf_counter() - ch0), "p99_latency_ms": _latency_np(cnn_hybrid, cnn_H_test), "artifact_size_mb": _artifact_mb(cnn_hybrid_path) + _artifact_mb(cnn_path), "selected_accuracy_mode": False, "selected_edge_mode": False, "skipped": False, "skip_reason": ""}
+
+    _write_embedding_utility.y_train = y_train
+    _write_embedding_utility(y_test, y_dev, feat_train, feat_dev, feat_test, emb_train, emb_dev, emb_test, xgb_params)
+    _write_feature_ablation(train, dev, test, cols, y_train, y_dev, y_test, X_train, X_dev, X_test, y_mean, y_std, transformer_metrics)
+    return [transformer_row, hybrid_row, cnn_row, tcn_row, cnn_hybrid_row]
+
+
+def _fit_torch_regressor(model, X_train, y_train_z, X_dev, y_dev, y_mean, y_std, max_epochs: int, patience: int, batch_size: int) -> dict:
+    import torch
+    import torch.nn as nn
+    from torch.utils.data import DataLoader, TensorDataset
+
+    opt = torch.optim.AdamW(model.parameters(), lr=8e-4, weight_decay=2e-3)
+    loss_fn = nn.SmoothL1Loss()
+    train_loader = DataLoader(TensorDataset(torch.tensor(X_train), torch.tensor(y_train_z)), batch_size=batch_size, shuffle=True)
+    best_state = None
+    best_dev = float("inf")
+    best_epoch = 0
+    bad = 0
+    curve = []
+    for epoch in range(1, max_epochs + 1):
+        model.train()
+        losses = []
+        for xb, yb in train_loader:
+            opt.zero_grad()
+            loss = loss_fn(model(xb), yb)
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            losses.append(float(loss.detach().cpu()))
+        pred_train = _transformer_predict(model, X_train, y_mean, y_std)
+        pred_dev = _transformer_predict(model, X_dev, y_mean, y_std)
+        train_mae = _regression_metrics((y_train_z * y_std + y_mean).astype(np.float32), pred_train)["avg_multi_horizon_mae"]
+        dev_mae = _regression_metrics(y_dev, pred_dev)["avg_multi_horizon_mae"]
+        curve.append({"epoch": epoch, "loss": float(np.mean(losses)), "train_avg_mae": train_mae, "dev_avg_mae": dev_mae})
+        if dev_mae + 1e-4 < best_dev:
+            best_dev = dev_mae
+            best_epoch = epoch
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            bad = 0
+        else:
+            bad += 1
+        if bad >= patience:
+            break
+    if best_state is not None:
+        model.load_state_dict(best_state)
+    return {"best_dev_mae": float(best_dev), "best_epoch": int(best_epoch), "epochs_ran": int(len(curve)), "curve": curve}
+
+
+def _fit_diagnosis(train_mae: float, dev_mae: float, test_mae: float) -> str:
+    if train_mae > 1.8 and dev_mae > 1.8:
+        return "underfitting"
+    if dev_mae - train_mae > 0.45:
+        return "overfitting"
+    if abs(test_mae - dev_mae) < 0.30:
+        return "dev_test_consistent"
+    return "mixed_generalization"
+
+
+def _save_transformer_diagnostics(name: str, fit: dict, train_metrics: dict, dev_metrics: dict, test_metrics: dict, diagnosis: str) -> None:
+    tables = settings.results_dir / "tables"
+    figures = settings.results_dir / "figures"
+    tables.mkdir(parents=True, exist_ok=True)
+    figures.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for split, metrics in [("train", train_metrics), ("dev", dev_metrics), ("test", test_metrics)]:
+        rows.append({"model_name": name, "split": split, "early_stopping_epoch": fit["best_epoch"], "epochs_ran": fit["epochs_ran"], "fit_diagnosis": diagnosis, **metrics})
+    pd.DataFrame(rows).to_csv(tables / "transformer_diagnostics.csv", index=False)
+    curve = pd.DataFrame(fit["curve"])
+    curve.to_csv(tables / "transformer_loss_curve.csv", index=False)
+    if not curve.empty:
+        plt.figure(figsize=(7, 4))
+        plt.plot(curve["epoch"], curve["train_avg_mae"], label="train avg MAE")
+        plt.plot(curve["epoch"], curve["dev_avg_mae"], label="dev avg MAE")
+        plt.axvline(fit["best_epoch"], color="gray", linestyle="--", linewidth=1, label="early stop")
+        plt.xlabel("Epoch")
+        plt.ylabel("Average multi-horizon MAE")
+        plt.title("Transformer training diagnostics")
+        plt.legend()
+        plt.tight_layout()
+        plt.savefig(figures / "transformer_loss_curve.png", dpi=160)
+        plt.close()
+
+
+def _write_embedding_utility(y_test, y_dev, feat_train, feat_dev, feat_test, emb_train, emb_dev, emb_test, params: dict) -> None:
+    rows = []
+    y_train = None
+    # Fit data comes from closure-like caller arrays; pass y via module globals would be fragile, so infer from dimensions is avoided.
+    # This function is patched below by the caller setting attributes for this single training run.
+    y_train = _write_embedding_utility.y_train
+    for name, Xtr, Xdv, Xte in [
+        ("xgboost_engineered_features_only", feat_train, feat_dev, feat_test),
+        ("xgboost_transformer_embeddings_only", emb_train, emb_dev, emb_test),
+        ("xgboost_engineered_plus_transformer_embeddings", np.hstack([feat_train, emb_train]), np.hstack([feat_dev, emb_dev]), np.hstack([feat_test, emb_test])),
+    ]:
+        model = _xgb_regressor(params)
+        model.fit(Xtr, y_train)
+        dev_metrics = _regression_metrics(y_dev, model.predict(Xdv))
+        test_metrics = _regression_metrics(y_test, model.predict(Xte))
+        rows.append({"setting": name, **test_metrics, "dev_avg_multi_horizon_mae": dev_metrics["avg_multi_horizon_mae"]})
+    pd.DataFrame(rows).to_csv(settings.results_dir / "tables" / "embedding_utility.csv", index=False)
+
+
+def _write_feature_ablation(train, dev, test, cols, y_train, y_dev, y_test, X_train_raw, X_dev_raw, X_test_raw, y_mean, y_std, transformer_metrics: dict) -> None:
+    rows = []
+    settings_list = [
+        ("full_features", cols, "full_feature_leaderboard"),
+        ("no_current_rr_spo2_or_trends", no_current_vital_columns(cols), "feature_ablation"),
+        ("ppg_derived_features_only", ppg_only_columns(cols), "ppg_only_leaderboard"),
+    ]
+    for name, use_cols, board in settings_list:
+        if not use_cols:
+            continue
+        model = Pipeline([("scale", StandardScaler()), ("model", Ridge(alpha=10.0))])
+        model.fit(train[use_cols], y_train)
+        dev_metrics = _regression_metrics(y_dev, model.predict(dev[use_cols]))
+        test_metrics = _regression_metrics(y_test, model.predict(test[use_cols]))
+        rows.append({"ablation": name, "leaderboard": board, "model_name": "ridge_regression_alpha_10", "input_type": name, **test_metrics, "dev_avg_multi_horizon_mae": dev_metrics["avg_multi_horizon_mae"]})
+        xgb = _xgb_regressor({"n_estimators": 240, "max_depth": 2, "learning_rate": 0.03, "subsample": 0.9, "colsample_bytree": 0.85, "reg_lambda": 3.0, "reg_alpha": 0.1})
+        xgb.fit(train[use_cols], y_train)
+        xgb_dev = _regression_metrics(y_dev, xgb.predict(dev[use_cols]))
+        xgb_test = _regression_metrics(y_test, xgb.predict(test[use_cols]))
+        rows.append({"ablation": name, "leaderboard": board, "model_name": "xgboost_regression", "input_type": name, **xgb_test, "dev_avg_multi_horizon_mae": xgb_dev["avg_multi_horizon_mae"]})
+    rows.append({"ablation": "raw_ppg_transformer_only", "leaderboard": "ppg_only_leaderboard", "model_name": "transformer_encoder", "input_type": "raw_ppg_only", **transformer_metrics, "dev_avg_multi_horizon_mae": np.nan})
+    pd.DataFrame(rows).to_csv(settings.results_dir / "tables" / "rr_feature_ablation.csv", index=False)
 
 
 def _transformer_predict(model, X: np.ndarray, y_mean: np.ndarray, y_std: np.ndarray) -> np.ndarray:

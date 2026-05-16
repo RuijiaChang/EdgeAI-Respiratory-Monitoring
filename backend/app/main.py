@@ -86,16 +86,25 @@ def slice_analysis():
 def diagnostics():
     model_path = settings.results_dir / "tables" / "model_comparison.csv"
     rr_path = settings.results_dir / "tables" / "rr_model_comparison.csv"
+    ablation_path = settings.results_dir / "tables" / "rr_feature_ablation.csv"
+    transformer_path = settings.results_dir / "tables" / "transformer_diagnostics.csv"
+    embedding_path = settings.results_dir / "tables" / "embedding_utility.csv"
     policy_path = settings.results_dir / "tables" / "alert_policy_comparison.csv"
     slice_path = settings.results_dir / "tables" / "slice_analysis.csv"
     model_rows = pd.read_csv(model_path).to_dict(orient="records") if model_path.exists() else []
     rr_rows = pd.read_csv(rr_path).to_dict(orient="records") if rr_path.exists() else []
+    ablation_rows = pd.read_csv(ablation_path).to_dict(orient="records") if ablation_path.exists() else []
+    transformer_rows = pd.read_csv(transformer_path).to_dict(orient="records") if transformer_path.exists() else []
+    embedding_rows = pd.read_csv(embedding_path).to_dict(orient="records") if embedding_path.exists() else []
     policy_rows = pd.read_csv(policy_path).to_dict(orient="records") if policy_path.exists() else []
     slice_rows = pd.read_csv(slice_path).to_dict(orient="records") if slice_path.exists() else []
     pred_points, residual_bins = _prediction_diagnostics()
     return _clean_json({
         "model_comparison": model_rows,
         "rr_model_comparison": rr_rows,
+        "rr_feature_ablation": ablation_rows,
+        "transformer_diagnostics": transformer_rows,
+        "embedding_utility": embedding_rows,
         "alert_policy": policy_rows,
         "slice_analysis": slice_rows,
         "prediction_vs_actual": pred_points,

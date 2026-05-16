@@ -71,6 +71,27 @@ Risk metrics are label-specific:
 
 The `0.991` AUROC is for **SpO2-drop risk**, not the combined respiratory-risk label. The combined respiratory-risk AUROC is `0.842`.
 
+### Why Ridge Wins Under Record-Level Splits
+
+I implemented several raw-signal and hybrid sequence models, including a Conv1D + Transformer Encoder, Transformer Encoder + XGBoost, and CNN Encoder + XGBoost. These models were evaluated under the same leakage-safe record-level split as the linear and tree-based baselines.
+
+| Model | Avg MAE | 120s MAE | Interpretation |
+|---|---:|---:|---|
+| Ridge Regression α=10 | 1.324 | 1.421 | Best full-feature model |
+| CNN Encoder + XGBoost | 1.503 | 1.616 | Best raw-signal hybrid, but below Ridge |
+| Transformer Encoder + XGBoost | 1.738 | 1.880 | Transformer embeddings did not add useful signal |
+| Conv1D + Transformer | 2.000 | 2.050 | Overfit under limited record-level data |
+
+The Transformer diagnostic showed overfitting: train avg MAE was 1.391, while dev avg MAE increased to 2.666 and test avg MAE was 2.000. Embedding utility analysis also showed that Transformer embeddings were weak on their own and degraded XGBoost when concatenated with engineered features.
+
+| Feature Set | Avg MAE | 120s MAE |
+|---|---:|---:|
+| XGBoost engineered features only | 1.492 | 1.635 |
+| XGBoost Transformer embeddings only | 2.301 | 2.386 |
+| XGBoost engineered + Transformer embeddings | 1.738 | 1.880 |
+
+This suggests that short-horizon RR forecasting in BIDMC is dominated by current-vital and trend features rather than raw PPG morphology alone. Therefore, Ridge Regression was selected as the edge forecasting model due to its leakage-safe generalization, low latency, and small artifact size.
+
 ## 5. Data Science Diagnostics
 
 The diagnostics section exposes model behavior beyond a single leaderboard row. It includes horizon-level MAE, risk-label AUROC, alert-policy trade-offs, accuracy-vs-latency comparison, residual distributions, prediction-vs-actual plots, and signal-quality slice analysis.

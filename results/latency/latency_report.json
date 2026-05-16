@@ -1,8 +1,8 @@
 {
   "model": "ridge_regression_alpha_10__xgboost_classifier__respiratory_risk_120s",
-  "p50_ms": 2.0694374993581732,
-  "p95_ms": 2.264227099749405,
-  "p99_ms": 2.7904387496710066,
+  "p50_ms": 2.0761039999683817,
+  "p95_ms": 2.342485399958605,
+  "p99_ms": 3.018223249960098,
   "n": 300,
   "artifact_size_mb": 0.3622579574584961,
   "deployment_reason": "Selected by combined MAE, risk AUROC, artifact size, and implementation simplicity; GPR is retained as an uncertainty-aware baseline."

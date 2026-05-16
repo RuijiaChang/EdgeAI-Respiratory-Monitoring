@@ -36,8 +36,12 @@ export function DiagnosticsCharts({ diagnostics, summary }: { diagnostics: any; 
   const policyData = diagnostics?.alert_policy ?? [];
   const residualData = diagnostics?.residual_histogram ?? [];
   const sliceData = diagnostics?.slice_analysis ?? [];
+  const ablation = diagnostics?.rr_feature_ablation ?? [];
+  const embedding = diagnostics?.embedding_utility ?? [];
+  const transformerDiagnostics = diagnostics?.transformer_diagnostics ?? [];
   return (
     <section className="space-y-4">
+      <WhyRidgeWins ablation={ablation} embedding={embedding} transformerDiagnostics={transformerDiagnostics} />
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <BarPanel title="MAE by Horizon" data={maeData} xKey="horizon" bars={[['mae', 'MAE', '#2563eb']]} yLabel="br/min" />
         <BarPanel title="AUROC by Risk Label" data={aurocData} xKey="label" bars={[['auroc', 'AUROC', '#0f766e']]} yLabel="AUROC" domain={[0, 1]} />
@@ -54,6 +58,37 @@ export function DiagnosticsCharts({ diagnostics, summary }: { diagnostics: any; 
       </div>
     </section>
   );
+}
+
+function WhyRidgeWins({ ablation, embedding, transformerDiagnostics }: { ablation: any[]; embedding: any[]; transformerDiagnostics: any[] }) {
+  const fullWinner = bestBy(ablation.filter((r) => r.leaderboard === 'full_feature_leaderboard' || r.ablation === 'full_features'));
+  const ppgWinner = bestBy(ablation.filter((r) => r.leaderboard === 'ppg_only_leaderboard'));
+  const engOnly = embedding.find((r) => r.setting === 'xgboost_engineered_features_only');
+  const hybrid = embedding.find((r) => r.setting === 'xgboost_engineered_plus_transformer_embeddings');
+  const embedDelta = Number.isFinite(Number(engOnly?.avg_multi_horizon_mae)) && Number.isFinite(Number(hybrid?.avg_multi_horizon_mae))
+    ? Number(engOnly.avg_multi_horizon_mae) - Number(hybrid.avg_multi_horizon_mae)
+    : NaN;
+  const diag = transformerDiagnostics.find((r) => r.split === 'test') ?? transformerDiagnostics[0] ?? {};
+  return (
+    <div className="panel p-4">
+      <div className="section-title mb-2">Why Ridge Wins / Feature Ablation</div>
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+        <MiniStat label="Full-feature winner" value={readable(fullWinner?.model_name) || '-'} sub={fmt(fullWinner?.avg_multi_horizon_mae, 3, ' avg MAE')} />
+        <MiniStat label="PPG-only winner" value={readable(ppgWinner?.model_name) || '-'} sub={fmt(ppgWinner?.avg_multi_horizon_mae, 3, ' avg MAE')} />
+        <MiniStat label="Transformer embedding gain" value={Number.isFinite(embedDelta) ? `${embedDelta >= 0 ? '+' : ''}${embedDelta.toFixed(3)} MAE` : '-'} sub="positive means hybrid improved XGBoost" />
+        <MiniStat label="Transformer diagnosis" value={readable(diag.fit_diagnosis) || '-'} sub={`test ${fmt(diag.avg_multi_horizon_mae, 3, ' avg MAE')}`} />
+      </div>
+      <p className="mt-3 text-xs leading-5 text-slate-500">Final deployment is chosen by leakage-safe generalization and MAE-latency-size trade-off. The ablation separates full-feature models from PPG-only models so current RR and trend dominance is visible instead of hidden in one leaderboard.</p>
+    </div>
+  );
+}
+
+function MiniStat({ label, value, sub }: { label: string; value: string; sub: string }) {
+  return <div className="rounded border border-slate-200 bg-slate-50 p-3"><div className="text-[11px] uppercase text-slate-500">{label}</div><div className="mt-1 text-sm font-semibold text-slate-900">{value}</div><div className="mt-1 text-xs text-slate-500">{sub}</div></div>;
+}
+
+function bestBy(rows: any[]) {
+  return rows.filter((r) => Number.isFinite(Number(r.avg_multi_horizon_mae))).sort((a, b) => Number(a.avg_multi_horizon_mae) - Number(b.avg_multi_horizon_mae))[0];
 }
 
 export function RRModelComparison({ rows }: { rows: any[] }) {
@@ -77,6 +112,11 @@ function ResidualHistogram({ data }: { data: any[] }) {
 export function readable(value?: string) {
   if (!value) return '';
   return value.replace('ridge_regression', 'Ridge Regression')
+    .replace('transformer_encoder_xgboost_hybrid', 'Transformer Encoder + XGBoost')
+    .replace('transformer_encoder', 'Transformer Encoder')
+    .replace('cnn_encoder_xgboost_hybrid', 'CNN Encoder + XGBoost')
+    .replace('cnn_1d_regressor', '1D CNN Regressor')
+    .replace('tcn_regressor', 'TCN Regressor')
     .replace('logistic_regression', 'Logistic Regression')
     .replace('xgboost_classifier', 'XGBoost Classifier')
     .replace('lightgbm_classifier', 'LightGBM Classifier')
