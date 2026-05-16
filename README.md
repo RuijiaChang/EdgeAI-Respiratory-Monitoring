@@ -206,9 +206,3 @@ Troubleshooting:
 - Ensure the BIDMC dataset path is mounted correctly by Docker Compose.
 - Increase Docker memory if model training exits unexpectedly.
 - Use `make docker-frontend-build` to verify the frontend without host Node or npm.
-
-## 10. Medical Safety Note
-
-This project is a research and engineering demonstration for respiratory risk monitoring, physiological trend forecasting, and smartwatch-style notification design. It does not diagnose disease, recommend treatment, replace clinical monitoring, or make medical decisions.
-
-Any real-world medical or wellness use would require prospective validation, clinical review, safety analysis, calibration monitoring, privacy review, and regulatory assessment.
